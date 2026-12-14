@@ -1,0 +1,842 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CNN、DNN 与图像扩散模型</title>
+<meta name="description" content="用自己的手写数字对比 CNN 和全连接 DNN 的逐层计算，看预训练 U-Net 如何从随机噪声逐步生成动物和手写数字。">
+<link rel="stylesheet" href="assets/workbench.css?v=7">
+<link rel="stylesheet" href="assets/convolution-walkthrough.css?v=4">
+<link rel="stylesheet" href="assets/network-flow.css?v=7">
+<link rel="stylesheet" href="assets/flow-layer-panel.css?v=4">
+<link rel="stylesheet" href="assets/dense.css?v=1">
+<link rel="stylesheet" href="assets/diffusion.css?v=1">
+<link rel="stylesheet" href="assets/image-diffusion.css?v=1">
+<link rel="stylesheet" href="assets/animals/lab.css?v=2">
+</head>
+<body>
+<main id="cnn-app" data-page="flow" data-pane="input">
+  <header class="masthead">
+    <div>
+      <h1 id="model-title">CNN 前向传播</h1>
+      <p id="model-tagline">从手写数字的像素，到每一层的特征图。</p>
+    </div>
+    <nav class="model-switch" aria-label="切换神经网络">
+      <a id="model-cnn" href="#cnn" aria-current="page">CNN <span>卷积网络</span></a>
+      <a id="model-dnn" href="#dnn">DNN <span>全连接网络</span></a>
+      <a id="model-diffusion" href="#diffusion">Diffusion <span>扩散模型</span></a>
+    </nav>
+    <nav id="cnn-views" class="page-switch" aria-label="选择查看方式">
+      <button type="button" data-cnn-page="flow" aria-pressed="true">前向传播</button>
+      <button type="button" data-cnn-page="guide" aria-pressed="false">逐步看</button>
+      <button type="button" data-cnn-page="lab" aria-pressed="false">实验台</button>
+    </nav>
+    <nav class="page-switch" id="im-switch" aria-label="扩散示例" hidden>
+      <button id="im-animals" aria-pressed="false">动物生成</button>
+      <button id="im-tab" aria-pressed="true">手写数字</button>
+      <button id="im-particles" aria-pressed="false">二维粒子</button>
+    </nav>
+  </header>
+  <nav id="lab-navigation" class="lab-navigation" aria-label="选择实验台内容" hidden>
+    <button type="button" data-lab-pane="input" aria-pressed="true">输入与预测</button>
+    <button type="button" data-lab-pane="trace" aria-pressed="false">卷积过程</button>
+    <button type="button" data-lab-pane="model" aria-pressed="false">模型全图</button>
+    <button type="button" data-lab-pane="values" aria-pressed="false">逐层数值</button>
+  </nav>
+  <div id="lab-tools-home">
+    <div id="lab-tools" class="lab-tools" hidden>
+      <div class="toolbar">
+        <label for="sample-picker">样本</label>
+        <select id="sample-picker"></select>
+        <label class="file-button">导入图片<input id="upload" class="sr-only" type="file" accept="image/*"></label>
+      </div>
+      <div class="source-line"><p id="input-status" class="status" role="status"></p><p id="changed-pixels" class="status numerics"></p></div>
+    </div>
+  </div>
+  <section id="cnn-flow" class="forward" aria-label="CNN 前向传播">
+    <div class="forward-toolbar">
+      <div class="forward-actions">
+        <div id="flow-input-tools"></div>
+        <div class="forward-switch" role="group" aria-label="选择输入图">
+          <button type="button" data-flow-side="a" aria-pressed="true">原图 A</button>
+          <button type="button" data-flow-side="b" aria-pressed="false">编辑 B</button>
+        </div>
+      </div>
+      <div class="forward-actions">
+        <p class="forward-prediction"><span>预测</span><strong id="flow-digit"></strong><span id="flow-confidence"></span></p>
+        <label class="playback-speed" for="flow-speed">倍速 <select id="flow-speed" data-playback-speed></select></label>
+        <button id="flow-play" class="forward-primary" type="button" aria-pressed="false">播放整网</button>
+      </div>
+    </div>
+    <section class="forward-overview" aria-labelledby="flow-overview-title">
+      <div class="forward-overview-heading">
+        <div>
+          <h2 id="flow-overview-title" tabindex="-1">CNN 网络全图</h2>
+          <p id="flow-overview-hint">点击特征图，查看这个通道的计算。</p>
+        </div>
+        <span id="flow-overview-parameters"></span>
+      </div>
+      <div class="forward-overview-scroll">
+        <div class="forward-overview-model" id="flow-overview-model">
+          <canvas id="flow-overview-links" aria-hidden="true"></canvas>
+          <nav id="flow-labels" class="forward-track" aria-label="CNN 各层和通道"></nav>
+        </div>
+      </div>
+    </section>
+
+    <div id="flow-player" class="flow-player" role="group" aria-label="控制前向传播">
+      <div class="flow-scopes" role="group" aria-label="播放范围">
+        <button type="button" id="scope-row" aria-pressed="true">本行</button>
+        <button type="button" id="scope-layer" aria-pressed="false">本层</button>
+        <button type="button" id="scope-full" aria-pressed="false">整网</button>
+      </div>
+      <div class="flow-transport">
+        <button type="button" id="flow-previous-cell" aria-label="上一格" title="上一格（左方向键）">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M2 2H4V14H2Z M14 2L5 8 14 14Z"/></svg>
+        </button>
+        <button type="button" id="flow-scan-row" class="forward-primary" aria-pressed="false" title="播放或暂停（空格键）">播放</button>
+        <button type="button" id="flow-next-cell" aria-label="下一格" title="下一格（右方向键）">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M14 2H12V14H14Z M2 2L11 8 2 14Z"/></svg>
+        </button>
+      </div>
+      <div class="flow-timeline">
+        <span id="flow-position"></span>
+        <div class="flow-track" title="柱高表示响应强弱，拖动可定位到对应格子">
+          <canvas id="flow-profile" width="1200" height="48" aria-hidden="true"></canvas>
+          <input id="flow-seek" type="range" min="1" max="28" step="1" value="1" aria-label="定位到指定格子">
+        </div>
+        <span id="flow-counter"></span>
+        <span class="sr-only" id="flow-progress"></span>
+      </div>
+      <div class="flow-speed-group">
+        <span id="flow-pace"></span>
+        <label for="flow-rate-slider">速度</label>
+        <input type="range" id="flow-rate-slider" min="0" max="6" step="1" value="1" aria-label="播放倍速">
+        <span id="flow-row-speed"></span>
+      </div>
+    </div>
+
+    <section id="flow-layer-panel" class="forward-stage" aria-labelledby="layer-title">
+      <div class="forward-stage-heading">
+        <div>
+          <h2 id="layer-title" tabindex="-1"></h2>
+          <p id="layer-intro"></p>
+        </div>
+        <div class="forward-channel-controls">
+          <label id="layer-channel-control" hidden>输出通道 <select id="layer-channel"></select></label>
+          <label id="layer-digit-control" hidden>数字 <select id="layer-digit"></select></label>
+          <button id="layer-peak" type="button" hidden>最强响应</button>
+          <button id="flow-back-to-model" type="button">网络全图</button>
+        </div>
+      </div>
+
+      <div id="flow-board" class="forward-board">
+        <figure class="forward-map forward-source">
+          <figcaption><strong id="flow-input-label"></strong><span id="flow-input-size"></span></figcaption>
+          <div id="flow-input-frame" class="forward-frame">
+            <canvas id="flow-input-map" width="336" height="336" tabindex="0"></canvas>
+            <div id="flow-input-scores" class="forward-scores" hidden></div>
+          </div>
+          <p id="flow-input-note" class="forward-location"></p>
+        </figure>
+
+        <div class="forward-calculation">
+          <h3 id="layer-math-title"></h3>
+          <div id="layer-maps" class="forward-patches">
+            <figure id="layer-figure-0">
+              <figcaption id="layer-label-0"></figcaption>
+              <canvas id="layer-map-0" width="180" height="180" tabindex="0"></canvas>
+            </figure>
+            <span id="layer-times" aria-hidden="true">×</span>
+            <figure id="layer-figure-1">
+              <figcaption id="layer-label-1"></figcaption>
+              <canvas id="layer-map-1" width="180" height="180" tabindex="0"></canvas>
+            </figure>
+            <span id="layer-equals" aria-hidden="true">=</span>
+            <figure id="layer-figure-2">
+              <figcaption id="layer-label-2"></figcaption>
+              <canvas id="layer-map-2" width="180" height="180" tabindex="0"></canvas>
+            </figure>
+          </div>
+          <p id="layer-readout" class="forward-term"></p>
+          <div id="layer-summary" class="forward-metrics"></div>
+          <div id="layer-source-control" class="forward-slices" hidden>
+            <p>各输入通道的卷积和</p>
+            <div id="layer-source" class="forward-slice-list" role="group" aria-label="选择输入通道"></div>
+          </div>
+        </div>
+
+        <figure class="forward-map forward-result">
+          <figcaption><strong id="flow-output-label"></strong><span id="flow-output-size"></span></figcaption>
+          <div id="flow-output-frame" class="forward-frame">
+            <canvas id="flow-output-map" width="336" height="336" tabindex="0"></canvas>
+            <div id="flow-output-scores" class="forward-scores" hidden></div>
+          </div>
+          <p id="flow-output-note" class="forward-location"></p>
+        </figure>
+      </div>
+
+      <div class="forward-stage-footer">
+        <div class="forward-actions">
+          <p id="flow-player-hint">拖动进度条定位，按空格暂停或继续，左右方向键逐格查看。</p>
+        </div>
+        <div class="forward-actions">
+          <button type="button" id="layer-formula">展开算式</button>
+          <button type="button" id="layer-next" class="forward-next">追到下一层</button>
+        </div>
+      </div>
+      <details id="layer-examples" class="forward-examples" hidden>
+        <summary>这个卷积核对哪些笔画响应强</summary>
+        <div id="layer-example-list" class="forward-example-list"></div>
+      </details>
+    </section>
+    <canvas id="flow-transfer" class="forward-transfer" width="336" height="336" hidden aria-hidden="true"></canvas>
+  </section>
+  <section id="dnn-flow" class="forward" aria-label="DNN 全连接网络" hidden>
+    <div class="forward-toolbar">
+      <div class="forward-actions">
+        <div id="dense-input-tools"></div>
+        <div class="forward-switch" role="group" aria-label="DNN 输入图">
+          <button type="button" id="dense-a" aria-pressed="true">原图 A</button>
+          <button type="button" id="dense-b" aria-pressed="false">编辑 B</button>
+        </div>
+        <button type="button" id="dense-edit">修改像素</button>
+      </div>
+      <div class="forward-actions dense-results" aria-label="同一输入的预测结果">
+        <p class="forward-prediction"><span>CNN</span><strong id="dense-cnn-class"></strong><span id="dense-cnn-confidence"></span></p>
+        <p class="forward-prediction"><span>DNN</span><strong id="dense-class"></strong><span id="dense-confidence"></span></p>
+      </div>
+    </div>
+    <section class="forward-overview" aria-labelledby="dense-overview-title">
+      <div class="forward-overview-heading">
+        <div>
+          <h2 id="dense-overview-title" tabindex="-1">DNN 网络全图</h2>
+          <p>点选圆点查看神经元，颜色越深代表激活越强。</p>
+        </div>
+        <div class="dense-legend">
+          <span class="dense-pos">正贡献</span><span class="dense-neg">负贡献</span>
+          <span id="dense-parameters"></span>
+        </div>
+      </div>
+      <div id="dense-scroll">
+        <div id="dense-graph">
+          <canvas id="dense-links" aria-hidden="true"></canvas>
+          <section class="dense-column" id="dense-image-column">
+            <button type="button" id="dense-image-title" class="dense-column-title">输入图像<small>28 × 28</small></button>
+            <div class="dense-stack">
+              <canvas id="dense-image" width="280" height="280" aria-label="从输入图选一个像素" tabindex="0"></canvas>
+            </div>
+          </section>
+          <section class="dense-column" id="dense-vector-column">
+            <button type="button" id="dense-vector-title" class="dense-column-title">展平<small>784 个像素</small></button>
+            <div class="dense-stack">
+              <canvas id="dense-vector" width="18" height="784" aria-label="按行展开的向量，使用上下键选择像素" tabindex="0"></canvas>
+            </div>
+          </section>
+          <section class="dense-column" id="dense-column-1">
+            <button type="button" id="dense-title-1" class="dense-column-title">隐藏层 1<small>16 · ReLU</small></button>
+            <div class="dense-stack" id="dense-nodes-1"></div>
+          </section>
+          <section class="dense-column" id="dense-column-2">
+            <button type="button" id="dense-title-2" class="dense-column-title">隐藏层 2<small>16 · ReLU</small></button>
+            <div class="dense-stack" id="dense-nodes-2"></div>
+          </section>
+          <section class="dense-column" id="dense-column-3">
+            <button type="button" id="dense-title-3" class="dense-column-title">输出层<small>10 个分数</small></button>
+            <div class="dense-stack" id="dense-nodes-3"></div>
+          </section>
+          <section class="dense-column" id="dense-column-4">
+            <button type="button" id="dense-title-4" class="dense-column-title">分类概率<small>Softmax</small></button>
+            <div class="dense-stack" id="dense-nodes-4"></div>
+          </section>
+        </div>
+      </div>
+      <p class="dense-graph-note" id="dense-graph-note"></p>
+    </section>
+    <div class="flow-player dense-player" role="group" aria-label="控制 DNN 播放">
+      <div class="flow-transport">
+        <button type="button" id="dense-prev" title="上一步" aria-label="上一步"><svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M2 2H4V14H2Z M14 2L5 8 14 14Z"/></svg></button>
+        <button type="button" id="dense-play" class="forward-primary" aria-pressed="false">播放整网</button>
+        <button type="button" id="dense-next" title="下一步" aria-label="下一步"><svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M14 2H12V14H14Z M2 2L11 8 2 14Z"/></svg></button>
+      </div>
+      <div class="flow-timeline">
+        <span id="dense-position"></span>
+        <input id="dense-seek" type="range" min="1" max="44" step="1" aria-label="DNN 前向传播进度">
+        <span id="dense-count"></span>
+      </div>
+      <div class="flow-speed-group">
+        <span id="dense-pace"></span>
+        <label class="playback-speed" for="dense-speed">倍速 <select id="dense-speed" data-playback-speed></select></label>
+      </div>
+    </div>
+    <section class="forward-stage dense-stage" aria-labelledby="dense-detail-title">
+      <div class="forward-stage-heading">
+        <div>
+          <h2 id="dense-detail-title" tabindex="-1"></h2>
+          <p id="dense-description"></p>
+        </div>
+        <div class="forward-channel-controls">
+          <label id="dense-unit-field"><span id="dense-unit-name">神经元</span> <select id="dense-unit"></select></label>
+          <button type="button" id="dense-peak">最强响应</button>
+          <button type="button" id="dense-trace" class="forward-next"></button>
+          <button type="button" id="dense-follow" class="forward-next" hidden></button>
+        </div>
+      </div>
+      <div id="dense-math">
+        <div class="dense-maps">
+          <figure><figcaption id="dense-source-label"></figcaption><canvas id="dense-source" width="392" height="392" tabindex="0"></canvas></figure>
+          <span aria-hidden="true">×</span>
+          <figure><figcaption>学习到的权重</figcaption><canvas id="dense-weights" width="392" height="392" tabindex="0"></canvas></figure>
+          <span aria-hidden="true">=</span>
+          <figure><figcaption>逐项贡献</figcaption><canvas id="dense-contrib" width="392" height="392" tabindex="0"></canvas></figure>
+        </div>
+        <div class="dense-calculation">
+          <div class="dense-term-head">
+            <strong id="dense-picked"></strong>
+            <div class="dense-term-buttons">
+              <button type="button" id="dense-positive">最大正贡献</button>
+              <button type="button" id="dense-negative">最大负贡献</button>
+            </div>
+          </div>
+          <p id="dense-product"></p>
+          <dl class="dense-sums">
+            <div><dt id="dense-items"></dt><dd id="dense-dot"></dd></div>
+            <div><dt>加上偏置</dt><dd id="dense-bias"></dd></div>
+            <div><dt id="dense-value-label"></dt><dd id="dense-value"></dd></div>
+          </dl>
+          <p id="dense-explain"></p>
+        </div>
+      </div>
+      <div id="dense-input-view" hidden>
+        <figure><figcaption>原图 A</figcaption><canvas id="dense-original" width="336" height="336" tabindex="0" aria-label="原图，选择像素查看向量位置"></canvas></figure>
+        <figure><figcaption>编辑 B</figcaption><canvas id="dense-editor" width="336" height="336" tabindex="0" aria-label="编辑图，点击像素切换黑白"></canvas></figure>
+        <div class="dense-calculation">
+          <h3>从左到右，逐行展开</h3>
+          <p id="dense-coords"></p>
+          <p id="dense-values"></p>
+          <div class="forward-actions"><button id="dense-reset" type="button">重置 B</button><button type="button" id="dense-draw">打开画板</button></div>
+        </div>
+      </div>
+      <div id="dense-softmax" hidden>
+        <div id="dense-exp-bars"></div>
+        <div class="dense-calculation"><h3 id="dense-chosen-class"></h3><p id="dense-normalize"></p><p id="dense-probability"></p></div>
+      </div>
+      <div id="dense-insights">
+        <div id="dense-examples"><div><h3>最能激活它的训练样本</h3><p>下方数值是这个神经元的激活值。</p></div><div id="dense-gallery"></div></div>
+        <div id="dense-ablation"><h3>如果把它的输出设为 0</h3><p id="dense-whatif"></p></div>
+      </div>
+    </section>
+  </section>
+<section id="animal-lab" aria-label="动物生成实验" hidden>
+  <div class="af-bar">
+    <div class="af-row af-cases">
+      <strong>CPU 实测回放</strong>
+      <button data-af-case="0" aria-pressed="true">猫</button>
+      <button data-af-case="1" aria-pressed="false">狗</button>
+      <button data-af-case="2" aria-pressed="false">野生动物</button>
+      <span>同一份噪声 · 种子 2026</span>
+    </div>
+    <span class="af-spec">AFHQ　/　64 × 64 RGB　/　23.2 M 参数</span>
+  </div>
+  <div class="af-story">
+    <div class="af-row af-heading"><b id="af-name">动物生成</b><span id="af-clock"></span><span id="af-guide"></span></div>
+    <div class="af-flow">
+      <figure class="af-plate af-source"><figcaption>本步输入</figcaption><div class="af-screen"><canvas width="64" height="64" id="af-before" tabindex="0" role="button" aria-label="带噪图像，点击或按方向键选择像素"></canvas><span id="af-mark-before" class="af-cross"></span></div><small id="af-note-before">带噪图像</small></figure>
+      <svg class="af-link" aria-hidden="true" viewBox="0 0 32 16"><path d="M1 8h28m-6-6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <div class="af-dual">
+        <div class="af-net-title">同一张图 · 同一个 U-Net</div>
+        <div class="af-pair">
+          <figure class="af-plate "><figcaption>不指定类别</figcaption><div class="af-screen"><canvas width="64" height="64" id="af-free" tabindex="0" role="button" aria-label="无条件预测，点击或按方向键选择像素"></canvas><span id="af-mark-free" class="af-cross"></span></div><small id="af-note-free">无条件预测</small></figure>
+          <figure class="af-plate "><figcaption><span id="af-condition">指定类别</span></figcaption><div class="af-screen"><canvas width="64" height="64" id="af-target" tabindex="0" role="button" aria-label="有条件预测，点击或按方向键选择像素"></canvas><span id="af-mark-target" class="af-cross"></span></div><small id="af-note-target">有条件预测</small></figure>
+        </div>
+        <p>对比两次预测，放大类别带来的差异</p>
+      </div>
+      <svg class="af-link" aria-hidden="true" viewBox="0 0 32 16"><path d="M1 8h28m-6-6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <figure class="af-plate af-estimate"><figcaption>引导后的终图估计</figcaption><div class="af-screen"><canvas width="64" height="64" id="af-clean" tabindex="0" role="button" aria-label="当前速度下的终点，点击或按方向键选择像素"></canvas><span id="af-mark-clean" class="af-cross"></span></div><small id="af-note-clean">当前速度下的终点</small></figure>
+      <svg class="af-link" aria-hidden="true" viewBox="0 0 32 16"><path d="M1 8h28m-6-6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <figure class="af-plate af-result"><figcaption>本步结果</figcaption><div class="af-screen"><canvas width="64" height="64" id="af-state" tabindex="0" role="button" aria-label="更新后的图像，点击或按方向键选择像素"></canvas><span id="af-mark-state" class="af-cross"></span></div><small id="af-note-state">更新后的图像</small></figure>
+    </div>
+    <div class="af-reason"><strong id="af-fraction"></strong><span id="af-explain"></span></div>
+  </div>
+  <div class="af-controls af-row">
+    <button id="af-play">播放</button><button id="af-back" aria-label="上一步">−1</button><button id="af-fwd" aria-label="下一步">+1</button>
+    <input type="range" min="0" max="24" step="1" value="0" id="af-range" aria-label="采样步数">
+    <output id="af-count">0 / 24 步</output>
+    <select id="af-rate" aria-label="回放速度"><option value="500">0.5×</option><option value="250" selected>1×</option><option value="125">2×</option><option value="62">4×</option></select>
+    <button id="af-save">保存当前图</button>
+  </div>
+  <div class="af-probe">
+    <div class="af-row af-topline"><strong>这个像素为什么会变？</strong>
+      <span id="af-position"></span>
+      <div class="af-bands" role="group" aria-label="选择颜色通道"><button id="af-r" aria-pressed="true">R 红</button><button id="af-g" aria-pressed="false">G 绿</button><button id="af-b" aria-pressed="false">B 蓝</button></div>
+      <span>点击上方任意图片选点，方向键微调</span>
+    </div>
+    <div class="af-math">
+      <div><span>模型预测的速度</span><p id="af-mix"></p><small id="af-rule">无条件速度 + 2 ×（有条件速度 − 无条件速度）</small></div>
+      <div><span>这一步的像素更新</span><p id="af-move"></p><small id="af-euler">输入值 − 引导后的速度 ÷ 总步数</small></div>
+    </div>
+    <div class="af-row af-readout"><canvas id="af-delta" width="64" height="64" aria-label="选中颜色通道的变化图"></canvas>
+      <div><b id="af-change"></b><p id="af-delta-info"></p></div>
+      <div class="af-chips"><span id="af-old-swatch"></span><span id="af-rgb"></span><span id="af-new-swatch"></span></div>
+    </div>
+    <p class="af-units">计算用模型原始值，保留五位小数。色块按显示范围映射到 0–255。每一步用同一套训练好的权重，按新的图像和时间重新预测。</p>
+  </div>
+  <details class="af-features"><summary>看 U-Net 如何利用图像、时间和类别</summary>
+    <div class="af-inside">
+      <div><p>卷积先从整张带噪图中提取图案。模型把时间和类别编码成向量，在每个残差块里调整特征通道的缩放和偏移。注意力层让不同位置交换信息，再由解码器把细节还原成每个像素的速度。</p>
+        <p id="af-layer-note"></p>
+        <div class="af-row af-feature"><strong>查看网络层</strong>
+        <select id="af-layer" aria-label="查看 U-Net 特征图">
+          <option value="0">编码 1 · 64 × 64</option><option value="1">编码 2 · 32 × 32</option><option value="2">编码 3 · 16 × 16</option>
+          <option value="3">瓶颈 · 8 × 8</option><option value="4">解码 1 · 16 × 16</option><option value="5">解码 2 · 32 × 32</option><option value="6" selected>解码 3 · 64 × 64</option>
+        </select>
+      </div>
+</div>
+      <div><div class="af-maps">
+        <canvas width="64" height="64" aria-label="通道 1"></canvas><canvas width="64" height="64" aria-label="通道 2"></canvas>
+        <canvas width="64" height="64" aria-label="通道 3"></canvas><canvas width="64" height="64" aria-label="通道 4"></canvas>
+      </div>
+      <p id="af-map-caption">条件分支的前 4 个通道，逐通道归一化</p>
+</div></div>
+  </details>
+  <form class="af-row af-generate" id="af-generate">
+    <strong>WebGPU 实时生成</strong>
+    <label>类别 <select id="af-class"><option value="0">猫</option><option value="1">狗</option><option value="2">野生动物</option></select></label>
+    <label>种子 <input id="af-seed" required type="number" min="0" max="4294967295" value="2026" step="1"></label>
+    <button id="af-random" type="button">换种子</button>
+    <label>步数 <select id="af-steps"><option>12</option><option selected>24</option><option>36</option><option>48</option></select></label>
+    <button id="af-run" type="submit">开始生成</button>
+    <button id="af-stop" type="button" hidden>停止</button>
+  </form>
+  <div class="af-info">
+    <p id="af-status" role="status" aria-live="polite">正在读取实测样本…</p>
+    <p id="af-hint">首次生成会加载 46.5 MB 权重。所有计算都在浏览器内完成。</p>
+    <details><summary>模型来源与采样方法</summary>
+      <p>使用 <a href="https://github.com/oaustegard/experiments/tree/77c67841facff746770181308645dcdd3c77f3db/wgsl-image-diffusion" target="_blank" rel="noopener noreferrer">Oskar Austegard 的 Animal Diffusion</a> 预训练权重和 WebGPU 实现（MIT）。模型采用 Rectified Flow，三类条件为猫、狗和野生动物，训练集为 AFHQ。没有文本提示词。</p>
+      <p>从标准高斯噪声出发，按 Euler 法从 t = 1 走到 t = 0，类别引导强度为 2。此模型预测从图像到噪声的速度 v，生成时逆着该速度更新。各分支的终图估计为 x − t × v，本步结果为 x − v / 总步数。两次预测共用相同的输入图像和时间，仅类别条件不同。噪声起点 t = 1，终点 t = 0。</p>
+      <p>回放来自同一套权重的独立 CPU 运算，记录了 24 次更新，图像和两路速度保留 32 位浮点值，特征图按通道归一化后以 8 位显示。实时生成会重新执行 U-Net，精度与设备差异可能使输出略有变化。</p>
+      <p>权重 SHA-256　<code>616c5e7867ae4d7f8ec199499cda8281b7a489099caacb8fee3645b7411d0321</code></p>
+    </details>
+  </div>
+</section>
+  <section id="image-lab" class="forward" aria-label="图像扩散实验" hidden>
+    <div class="im-bar">
+      <div class="diff-switch" role="group" aria-label="图像来源">
+        <button id="im-create" aria-pressed="true">从噪声生成</button>
+        <button id="im-restore" aria-pressed="false">给图片去噪</button>
+      </div>
+      <div id="im-target"><span>目标数字</span><div id="im-digits" role="group" aria-label="目标数字"></div></div>
+      <button id="im-random" title="改变随机种子，保留目标数字"><svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6h2c5 0 6 9 11 9h3m-3-3 3 3-3 3M2 15h2c5 0 6-10 11-10h3m-3-3 3 3-3 3"/></svg>换噪声</button>
+    </div>
+    <div id="im-inputs" hidden>
+      <button id="im-example">示例 7</button>
+      <button id="im-draw">自己写</button>
+      <label class="file-button">上传数字图片<input class="sr-only" type="file" id="im-file" accept="image/png,image/jpeg,image/webp"></label>
+      <label class="im-strength playback-speed">加噪强度
+        <select id="im-strength"><option value="140">轻</option><option value="320" selected>中</option><option value="520">强</option><option value="780">很强</option></select>
+      </label>
+      <span>仅适合单个手写数字，图片在本机处理</span>
+    </div>
+    <div id="im-revert" hidden><span id="im-seed-info"></span><button id="im-reset">恢复示例噪声</button></div>
+    <div id="im-notice" role="status" hidden></div>
+    <div class="im-stage">
+      <figure class="im-origin">
+        <figcaption id="im-source-title">初始噪声</figcaption>
+        <canvas id="im-source" width="28" height="28" aria-label="起始图像"></canvas>
+        <div class="im-note" id="im-seed"></div>
+      </figure>
+      <svg class="im-arrow" viewBox="0 0 80 20" fill="none" aria-hidden="true">
+        <path d="M0 10h76m-8-7 8 7-8 7" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+      </svg>
+      <figure class="im-main">
+        <figcaption><strong id="im-title">正在加载模型</strong><span id="im-time"></span></figcaption>
+        <div class="im-screen">
+          <canvas id="im-image" width="28" height="28" tabindex="0" aria-label="当前图像，点击像素查看这一步的计算"></canvas>
+          <span id="im-cursor" hidden></span>
+          <div id="im-loading" role="status">加载 MonoDiffuse…</div>
+        </div>
+        <div class="im-note" id="im-caption">点击像素，查看它在这一步的变化</div>
+      </figure>
+      <div class="im-guide">
+        <div class="im-guide-title"><span>U-Net</span><strong id="im-guide-title">这一步的计算</strong></div>
+        <figure>
+          <canvas id="im-noise" width="28" height="28" aria-label="预测噪声"></canvas>
+          <figcaption><strong>预测噪声</strong><p>每个像素里有多少噪声</p></figcaption>
+        </figure>
+        <figure>
+          <canvas id="im-clean" width="28" height="28" aria-label="估计的干净图像"></canvas>
+          <figcaption><strong>预估成图</strong><p>模型推测的干净图像</p></figcaption>
+        </figure>
+      </div>
+    </div>
+    <div id="im-pixel" hidden>
+      <strong id="im-at"></strong>
+      <div id="im-numbers"></div>
+      <button id="im-dismiss" aria-label="关闭像素跟踪">×</button>
+    </div>
+    <div id="im-player" class="flow-player">
+      <div class="flow-transport">
+        <button id="im-prev" title="上一步" aria-label="上一步"><svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M2 2H4V14H2Z M14 2L5 8 14 14Z"/></svg></button>
+        <button id="im-play" class="forward-primary" aria-pressed="false">播放</button>
+        <button id="im-next" title="下一步" aria-label="下一步"><svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M14 2H12V14H14Z M2 2L11 8 2 14Z"/></svg></button>
+      </div>
+      <div class="flow-timeline"><span>噪声</span><input id="im-seek" type="range" min="0" max="36" step="1" value="0" aria-label="图像去噪进度"><span>成图</span></div>
+      <div class="flow-speed-group">
+        <strong id="im-step">0 / 36</strong>
+        <label class="playback-speed">速度<select id="im-speed" aria-label="图像扩散速度"><option value=".125">0.125×</option><option value=".25">0.25×</option><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label>
+      </div>
+    </div>
+    <div class="im-history">
+      <div class="im-heading"><h2>去噪过程</h2><span id="im-inference" role="status"></span><button id="im-classify" disabled>用 CNN 查看结果</button></div>
+      <div id="im-film" aria-label="去噪关键帧"></div>
+    </div>
+    <details id="im-inspect">
+      <summary>展开这一步的 U-Net 特征图</summary>
+      <div class="im-inside">
+        <p id="im-explain"></p>
+        <div id="im-layers"></div>
+        <div class="im-heading">
+          <h3 id="im-layer-name"></h3>
+          <span>点选通道，在上方跟踪它的变化</span>
+        </div>
+        <div id="im-channels"></div>
+        <p>每张图对应一个真实通道。蓝色表示正值，橙色表示负值，各图按自身最大绝对值调整色深。</p>
+      </div>
+    </details>
+    <dialog id="im-pad" aria-labelledby="im-pad-heading">
+      <h2 id="im-pad-heading">写一个数字</h2><p>尽量写在画布中央，四周留一点空白。</p>
+      <canvas id="im-paper" width="280" height="280" aria-label="手写数字画布"></canvas>
+      <div><button id="im-clear">清空</button><button id="im-cancel">取消</button><button id="im-use" disabled>加噪再去噪</button></div>
+    </dialog>
+  </section>
+  <section id="particle-lab" class="forward" aria-label="二维扩散演示" hidden>
+    <div class="diff-space">
+      <div class="diff-plot" id="diff-plot">
+        <canvas id="diff-canvas" width="900" height="560" tabindex="0" aria-label="二维粒子分布，点击粒子或用上下方向键跟踪一个点"></canvas>
+        <div id="diff-modes" class="diff-switch" role="group" aria-label="演示方向">
+          <button id="diff-reverse" type="button" aria-pressed="true">去噪生成</button>
+          <button id="diff-forward" type="button" aria-pressed="false">正向加噪</button>
+        </div>
+        <div id="diff-corner"><span id="diff-time"></span><span id="diff-dots">2,000 个粒子</span></div>
+        <div class="diff-caption" id="diff-caption">点击任意粒子，跟踪它的移动</div>
+        <button type="button" id="diff-newseed" title="换一组初始随机点"><svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6h2c5 0 6 9 11 9h3m-3-3 3 3-3 3M2 15h2c5 0 6-10 11-10h3m-3-3 3 3-3 3"/></svg>换一组噪声</button>
+        <div id="diff-loading" role="status" hidden></div>
+        <div id="diff-sketchbar" hidden>
+          <span>在画布上画线</span>
+          <button id="diff-clear" type="button">清空</button>
+          <button id="diff-cancel" type="button">取消</button>
+          <button id="diff-generate" type="button" class="diff-main" disabled>生成粒子</button>
+        </div>
+      </div>
+      <aside class="diff-options" aria-label="扩散实验设置">
+        <section>
+          <div class="diff-heading"><h2>目标形状</h2><button id="diff-sketch" class="diff-link" type="button"><svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6" aria-hidden="true"><path d="M3 13 14 2l4 4L7 17l-5 1zM11.5 4.5l4 4M10 18h8"/></svg>自己画</button></div>
+          <div class="diff-shapes" role="group" aria-label="目标形状">
+            <button type="button" id="diff-spiral" aria-pressed="true"><canvas width="132" height="100" aria-hidden="true"></canvas>双螺旋</button>
+            <button type="button" id="diff-moons" aria-pressed="false"><canvas width="132" height="100" aria-hidden="true"></canvas>双月牙</button>
+            <button type="button" id="diff-rings" aria-pressed="false"><canvas width="132" height="100" aria-hidden="true"></canvas>同心圆</button>
+            <button type="button" id="diff-heart" aria-pressed="false"><canvas width="132" height="100" aria-hidden="true"></canvas>心形</button>
+          </div>
+        </section>
+        <section id="diff-training">
+          <div class="diff-heading"><h2>模型训练步数</h2><span>固定初始噪声</span></div>
+          <div class="diff-switch" role="group" aria-label="对比模型训练进度">
+            <button id="diff-ck0" type="button" aria-pressed="false">未训练</button>
+            <button id="diff-ck1" type="button" aria-pressed="false">350 步</button>
+            <button id="diff-ck2" type="button" aria-pressed="true">7,500 步</button>
+          </div>
+        </section>
+        <section id="diff-mode-note" hidden><h2 id="diff-kind"></h2><p id="diff-kind-note"></p></section>
+        <section class="diff-flags">
+          <label><input type="checkbox" id="diff-trails" checked>移动轨迹</label>
+          <label id="diff-arrows-label"><input type="checkbox" id="diff-arrows">方向场</label>
+          <label><input type="checkbox" id="diff-target">目标轮廓</label>
+        </section>
+        <section class="diff-follow">
+          <div class="diff-heading"><h2>跟踪粒子 <span id="diff-index"></span></h2><button class="diff-link" id="diff-another" type="button">换一个点</button></div>
+          <div class="diff-ledger">
+            <div><span id="diff-current-label">当前位置</span><strong id="diff-current"></strong></div>
+            <div><span id="diff-shift-label">这一步的位移</span><strong id="diff-shift"></strong></div>
+            <div><span id="diff-next-label">下一步位置</span><strong id="diff-result"></strong></div>
+          </div>
+          <p id="diff-explanation"></p>
+        </section>
+      </aside>
+    </div>
+    <div class="flow-player diff-player" id="diff-player">
+      <div class="flow-transport">
+        <button type="button" id="diff-back" aria-label="上一步" title="上一步"><svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M2 2H4V14H2Z M14 2L5 8 14 14Z"/></svg></button>
+        <button type="button" id="diff-play" class="forward-primary" aria-pressed="false">播放</button>
+        <button type="button" id="diff-step" aria-label="下一步" title="下一步"><svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M14 2H12V14H14Z M2 2L11 8 2 14Z"/></svg></button>
+      </div>
+      <div class="flow-timeline">
+        <span id="diff-left">随机噪声</span>
+        <input id="diff-seek" type="range" min="0" max="80" value="0" step="1" aria-label="扩散进度">
+        <span id="diff-right">生成结果</span>
+      </div>
+      <div class="flow-speed-group">
+        <strong id="diff-counter">0 / 80</strong>
+        <label class="playback-speed" for="diff-speed">速度
+          <select id="diff-speed"><option value=".125">0.125×</option><option value=".25">0.25×</option><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2">2×</option></select>
+        </label>
+      </div>
+    </div>
+    <div class="diff-sequence">
+      <div class="diff-heading">
+        <div><h2>沿时间步看变化</h2><span>点击画面停在对应时刻</span></div>
+        <span id="diff-seed"></span>
+      </div>
+      <div id="diff-film" aria-label="关键时间步"></div>
+    </div>
+    <details id="diff-inspect">
+      <summary>这个粒子下一步怎么算？</summary>
+      <div id="diff-inspector">
+        <div class="diff-network" id="diff-network"></div>
+        <div class="diff-equation">
+          <p id="diff-feature"></p><p id="diff-formula"></p><p id="diff-values"></p>
+        </div>
+      </div>
+    </details>
+  </section>
+  <section id="convolution-walkthrough" class="walk" data-step="conv1" data-formula="closed" aria-labelledby="walk-title" hidden>
+    <div class="walk-header">
+      <h2 id="walk-title" tabindex="-1">5 × 5 怎样变成一格</h2>
+      <div class="walk-selects">
+        <label for="walk-side">图像
+          <select id="walk-side"><option value="a">基准 A</option><option value="b">编辑 B</option></select>
+        </label>
+        <label for="walk-output-channel"><span id="walk-channel-label">卷积核</span>
+          <select id="walk-output-channel"></select>
+        </label>
+      </div>
+    </div>
+    <nav class="walk-route" aria-label="选择要查看的计算">
+      <button type="button" data-walk-stage="conv1" aria-pressed="true">卷积 1</button>
+      <span aria-hidden="true">→</span>
+      <button type="button" data-walk-stage="pool1" aria-pressed="false">最大池化</button>
+      <span aria-hidden="true">→</span>
+      <button type="button" data-walk-stage="conv2" aria-pressed="false">卷积 2</button>
+    </nav>
+    <div class="walk-workspace">
+      <figure class="walk-map">
+        <figcaption><strong id="walk-input-title"></strong><small id="walk-input-shape" class="numerics"></small></figcaption>
+        <canvas id="walk-input-map" width="336" height="336" tabindex="0" aria-label="选择输入格子与局部窗口"></canvas>
+        <p id="walk-input-position" class="walk-location numerics"></p>
+      </figure>
+      <section class="walk-math" aria-labelledby="walk-math-title">
+        <h3 id="walk-math-title"></h3>
+        <div class="walk-products" id="walk-products">
+          <figure><figcaption id="walk-patch-caption">局部窗口</figcaption><div class="walk-matrix" id="walk-patch" role="group" aria-label="局部窗口格子"></div></figure>
+          <span class="walk-symbol" id="walk-times" aria-hidden="true">×</span>
+          <figure id="walk-kernel-box"><figcaption>卷积核</figcaption><div class="walk-matrix" id="walk-kernel" role="group" aria-label="卷积核格子"></div></figure>
+          <span class="walk-symbol" id="walk-equals" aria-hidden="true">=</span>
+          <figure id="walk-term-box"><figcaption>逐格乘积</figcaption><div class="walk-matrix" id="walk-terms" role="group" aria-label="逐格乘积"></div></figure>
+        </div>
+        <p id="walk-term" class="walk-term numerics"></p>
+        <div class="walk-dots" id="walk-dots-panel" hidden>
+          <p>依次点开 8 个输入通道，可查看各自的 25 项乘积。</p>
+          <div id="walk-dots" role="group" aria-label="第二次卷积的输入通道"></div>
+        </div>
+        <div class="walk-equation" id="walk-equation"></div>
+      </section>
+      <figure class="walk-map walk-result">
+        <figcaption><strong id="walk-output-title"></strong><small id="walk-output-shape" class="numerics"></small></figcaption>
+        <canvas id="walk-output-map" width="336" height="336" tabindex="0" aria-label="选择输出特征格查看它的计算"></canvas>
+        <div class="walk-result-caption">
+          <p id="walk-output-position" class="walk-location numerics"></p>
+          <strong id="walk-output-value" class="numerics"></strong>
+        </div>
+      </figure>
+    </div>
+    <div class="walk-handoff">
+      <p id="walk-link"></p>
+      <button id="walk-next" type="button"></button>
+    </div>
+    <div class="walk-footer">
+      <div class="walk-steps" aria-label="在当前行移动窗口">
+        <button id="walk-back" type="button">左移一格</button>
+        <button id="walk-scan" type="button" aria-pressed="false">扫一行</button>
+        <label class="playback-speed" for="walk-speed">倍速 <select id="walk-speed" data-playback-speed></select><span id="walk-pace"></span></label>
+        <button id="walk-forward" type="button">右移一格</button>
+        <button id="walk-formula-toggle" type="button" aria-expanded="false" aria-controls="walk-term-box walk-equation walk-dots-panel">展开算式</button>
+      </div>
+      <p id="walk-hint">点右图定位一格的计算。橙框是读取的窗口，颜色越深数值越大。</p>
+    </div>
+  </section>
+  <section id="lab-model" class="network" aria-labelledby="network-title" hidden>
+    <div class="network-header">
+      <div>
+        <h2 id="network-title">卷积网络的计算路径</h2>
+        <p id="network-parameters" class="numerics"></p>
+      </div>
+      <div class="network-controls">
+        <div class="network-mode" role="group" aria-label="整体图显示的输入版本">
+          <button type="button" data-overview-mode="a">基准 A</button>
+          <button type="button" data-overview-mode="b">编辑 B</button>
+          <button type="button" data-overview-mode="delta">差值 B − A</button>
+        </div>
+        <button id="network-play" type="button" aria-pressed="false">逐层播放</button>
+      </div>
+    </div>
+    <div id="network-track" class="network-track"></div>
+    <div class="network-foot">
+      <p>一片对应一个通道。点图中的一层，查看它的特征或计算。</p>
+      <div class="diagram-delta-legend" id="network-difference-legend" hidden>
+        <span><i></i>数值增大</span><span><i></i>数值减小</span>
+      </div>
+      <p id="network-selection" class="numerics"></p>
+      <button id="model-inspect" class="model-inspect" type="button">查看所选层的数值</button>
+    </div>
+  </section>
+  <div id="lab-panels" class="panels" hidden>
+    <section id="lab-input" class="panel" aria-labelledby="input-title" hidden>
+      <h2 id="input-title">输入</h2>
+      <p class="panel-note" id="input-note">在 B 画、擦或点选像素。橙框标出当前特征格在原图上读取的区域。</p>
+      <div class="input-maps">
+        <figure><figcaption>基准 A</figcaption><canvas width="280" height="280" id="reference" role="img" aria-label="基准 A 的灰度像素与所选感受野"></canvas></figure>
+        <figure><figcaption>编辑 B</figcaption><canvas width="280" height="280" id="editor" tabindex="0" aria-label="编辑图 B"></canvas></figure>
+      </div>
+      <div class="edit-controls" aria-label="编辑工具">
+        <button type="button" data-mode="draw">画笔</button>
+        <button type="button" data-mode="erase">橡皮</button>
+        <button type="button" data-mode="pixel">单像素</button>
+      </div>
+      <div class="edit-controls" aria-label="对照操作">
+        <button type="button" id="reset">重置 B</button>
+        <button type="button" id="baseline">把 B 设为基准</button>
+        <button type="button" id="invert">反色 B</button>
+      </div>
+      <div class="pixel-readout numerics" id="pixel-controls" hidden>
+        <label id="pixel-label" for="pixel-value"></label>
+        <div class="pixel-control"><span>0</span><input type="range" id="pixel-value" min="0" max="255" step="1"><span>255</span></div>
+      </div>
+    </section>
+    <section id="lab-values" class="panel" aria-labelledby="feature-title" hidden>
+      <div class="heading-row">
+        <h2 id="feature-title">特征图</h2>
+        <label id="channel-control"><span class="sr-only">特征通道</span><select id="channel"></select></label>
+        <label id="digit-control" hidden><span class="sr-only">输出数字</span><select id="digit"></select></label>
+      </div>
+      <p class="panel-note" id="stage-note"></p>
+      <div class="channel-panel" id="network-channel-panel" hidden>
+        <div class="channel-list" id="network-channel-list" role="group" aria-label="选择输出通道"></div>
+      </div>
+      <div id="map-detail">
+      <div class="feature-maps">
+        <figure><figcaption>基准 A</figcaption><canvas width="280" height="280" id="feature-a" data-map tabindex="0" aria-label="基准特征图 A，可选择特征格"></canvas></figure>
+        <figure><figcaption>编辑 B</figcaption><canvas width="280" height="280" id="feature-b" data-map tabindex="0" aria-label="编辑后特征图 B，可选择特征格"></canvas></figure>
+        <figure><figcaption>差值 B − A</figcaption><canvas width="280" height="280" id="feature-delta" data-map tabindex="0" aria-label="激活差值图，可选择特征格"></canvas></figure>
+      </div>
+      <div class="legend" aria-label="色标">
+        <span class="scale">A、B <span>0</span><i class="gradient"></i><span id="value-max"></span></span>
+        <span class="scale">差值 <span id="diff-min"></span><i class="gradient delta"></i><span id="diff-max"></span></span>
+      </div>
+      </div>
+      <div class="value-compare" id="value-compare" hidden>
+        <div><small>基准 A</small><strong id="view-value-a"></strong></div>
+        <div><small>编辑 B</small><strong id="view-value-b"></strong></div>
+        <div><small>差值 B − A</small><strong id="view-value-delta"></strong></div>
+      </div>
+      <div class="cell-detail numerics">
+        <strong id="cell-title"></strong>
+        <p id="cell-values"></p>
+        <p class="muted" id="change-count"></p>
+      </div>
+    </section>
+    <section id="lab-prediction" class="panel prediction" aria-labelledby="prediction-title" hidden>
+      <h2 id="prediction-title">分类预测</h2>
+      <div class="compare-top numerics" aria-live="polite">
+        <div><small>基准 A</small><strong id="class-a"></strong><span id="confidence-a"></span></div>
+        <div><small>编辑 B</small><strong id="class-b"></strong><span id="confidence-b"></span></div>
+      </div>
+      <p id="prediction-shift" class="panel-note numerics"></p>
+      <table aria-label="各数字的 Softmax 概率">
+        <thead><tr><th scope="col">数字</th><th scope="col" aria-label="概率条"></th><th scope="col">A</th><th scope="col">B</th></tr></thead>
+        <tbody id="probabilities"></tbody>
+      </table>
+    </section>
+  </div>
+  <section class="panel inspector" id="calculation" aria-labelledby="calculation-title" hidden>
+    <div class="heading-row">
+      <h2 id="calculation-title"></h2>
+      <small id="calculation-location" class="numerics"></small>
+    </div>
+    <div id="vector-detail" hidden>
+      <p class="panel-note" id="vector-note"></p>
+      <div class="equations vector-equations">
+        <p id="vector-a"></p>
+        <p id="vector-b"></p>
+      </div>
+      <div id="linear-terms" class="linear-terms" hidden>
+        <h3>对该数字分数影响最大的输入变化</h3>
+        <table aria-label="按变化绝对值排列的前五项加权贡献">
+          <thead><tr><th scope="col">展平元素</th><th scope="col">权重</th><th scope="col">输入变化 Δx</th><th scope="col">贡献变化 w × Δx</th></tr></thead>
+          <tbody id="linear-term-rows"></tbody>
+        </table>
+      </div>
+    </div>
+    <div id="conv1-detail">
+      <p class="panel-note">把橙框内的像素与卷积核逐格相乘，再加偏置并经过 ReLU。图像边界外填 0。</p>
+      <div class="math-row">
+        <figure class="matrix-block"><figcaption>编辑图 B 的 5 × 5 输入</figcaption><div id="patch" class="matrix"></div></figure>
+        <span class="operator" aria-hidden="true">×</span>
+        <figure class="matrix-block"><figcaption>训练得到的 5 × 5 权重</figcaption><div id="kernel" class="matrix"></div></figure>
+        <div class="equations">
+          <p id="equation"></p>
+          <p class="muted" id="activation-a"></p>
+        </div>
+      </div>
+    </div>
+    <div id="pool-detail" hidden>
+      <p class="panel-note" id="pool-note"></p>
+      <div class="math-row">
+        <figure class="pool-block"><figcaption>上一层 A</figcaption><div id="pool-window-a" class="matrix pool-matrix"></div></figure>
+        <figure class="pool-block"><figcaption>上一层 B</figcaption><div id="pool-window-b" class="matrix pool-matrix"></div></figure>
+        <div class="equations" id="pool-result"></div>
+      </div>
+    </div>
+    <div id="conv2-detail" hidden>
+      <p class="panel-note">第二层卷积在池化图的 8 个通道上各算一次局部加权和，将结果相加，再加偏置并经过 ReLU。</p>
+      <div class="channel-breakdown">
+        <table aria-label="8 个卷积输入通道的局部加权和">
+          <thead><tr><th scope="col">输入通道</th><th scope="col">A</th><th scope="col">B</th><th scope="col">B − A</th></tr></thead>
+          <tbody id="channel-sums"></tbody>
+        </table>
+        <div class="equations">
+          <p id="conv2-equation"></p>
+          <p class="muted" id="conv2-activation-a"></p>
+        </div>
+      </div>
+    </div>
+  </section>
+  <footer>
+    <details class="source-credit">
+      <summary>数据与模型来源</summary>
+      <p id="im-credit" hidden>预训练图像模型来自 <a href="https://huggingface.co/elixpo/monodiffuse" target="_blank" rel="noopener">MonoDiffuse · elixpo</a>，作者为 Ayushman Bhattacharya、Anwesha Chakraborty 和 Nihal Gazi。本站在浏览器中直接读取 <a href="https://huggingface.co/elixpo/monodiffuse/blob/d5df011f441db521e3336c9895fde06a227551dd/mnist_conditional_fp32.onnx" target="_blank" rel="noopener">原始 FP32 ONNX 权重</a>（<a href="assets/mono/LICENSE.txt" target="_blank" rel="noopener">MIT 许可</a>）。模型在 MNIST 上训练 20 轮，使用 1,000 个噪声时间步。这里用确定性 DDIM 采样 36 次，每次输入 28 × 28 图像、时间步和目标数字。图像显示范围为 −1 至 1，噪声图为 −2 至 2，超出范围仅在显示时截断。初始种子选自生成结果较清晰的示例，换噪声后可能出现写错或难辨的数字。CNN 独立识别最后一帧，不参与生成。给图片去噪会先对原图加噪，再按照所选数字生成，不能保证复原原图。</p>
+      <p id="diffusion-credit" hidden>四种预设形状分别使用独立训练的二维扩散模型。训练目标用已知曲线加噪后的条件均值估算。每个模型将位置与噪声水平编码为 32 个数，经过两层各 40 个神经元的全连接层，输出二维速度预测 v。使用 80 步确定性 DDIM 采样。连贯画面通过相邻计算步之间的插值显示。正向演示对各时间步复用同一组高斯噪声，对应各时刻的边缘分布。手绘模式用笔迹上的采样点建立高斯混合分布并直接估计去噪方向。计算在浏览器中完成。</p>
+      <p id="cnn-credit">CNN 权重来自 <a href="https://github.com/microsoft/Windows-Machine-Learning/blob/master/SharedContent/models/mnist.onnx" target="_blank" rel="noopener">Microsoft Windows Machine Learning</a>（ONNX，IR 3 / opset 7）。</p>
+      <p id="dense-credit" hidden>DNN 参考 <a href="https://github.com/herrerpm/Neural-Network" target="_blank" rel="noopener">herrerpm 的手写数字识别示例</a>，采用 784、16、16、10 的全连接结构。本站用 <a href="https://keras.io/api/datasets/mnist/" target="_blank" rel="noopener">MNIST</a> 的 60,000 张训练图独立训练，隐藏层采用 ReLU，使用 Adam 优化交叉熵。<span id="dense-accuracy"></span>高响应示例取自训练集。连线按当前输入的贡献大小筛选，计算包含全部连接。播放顺序用于演示，同一层的神经元可并行计算。</p>
+      <p id="sample-credit">可选样本取自 <a href="https://github.com/makeyourownneuralnetwork/makeyourownneuralnetwork/blob/master/mnist_dataset/mnist_test_10.csv" target="_blank" rel="noopener">MNIST 测试集</a>，© Yann LeCun、Corinna Cortes 与 Christopher J. C. Burges，<a href="https://creativecommons.org/licenses/by-sa/3.0/" target="_blank" rel="noopener">CC BY-SA 3.0</a>。
+    导入的图片在浏览器本地转换成 28 × 28 灰度输入并完成推理。</p>
+    </details>
+  </footer>
+</main>
+<script src="assets/model-data.js" defer></script>
+<script src="assets/network-overview.js?v=3" defer></script>
+<script src="assets/convolution-walkthrough.js?v=6" defer></script>
+<script src="assets/page-navigation.js?v=7" defer></script>
+<script src="assets/flow-layer-panel.js?v=4" defer></script>
+<script src="assets/flow-topology.js?v=2" defer></script>
+<script src="assets/network-flow.js?v=7" defer></script>
+<script src="assets/mlp-data.js?v=1" defer></script>
+<script src="assets/dense-graph.js?v=1" defer></script>
+<script src="assets/dense.js?v=1" defer></script>
+<script src="assets/diffusion-math.js?v=1" defer></script>
+<script src="assets/diffusion.js?v=1" defer></script>
+<script src="assets/mono/network.js?v=1" defer></script>
+<script src="assets/image-diffusion.js?v=1" defer></script>
+<script src="assets/animals/runtime.js?v=2" defer></script>
+<script src="assets/animals/lab.js?v=2" defer></script>
+<script src="assets/workbench.js?v=15" defer></script>
+</body>
+</html>
